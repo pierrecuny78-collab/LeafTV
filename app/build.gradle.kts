@@ -1,7 +1,7 @@
 plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id("org.jetbrains.kotlin.plugin.compose") }
 android {
  namespace = "com.leaf.leaftv"; compileSdk = 35; buildToolsVersion = "35.0.0"
- defaultConfig { applicationId = "com.leaf.leaftv"; minSdk = 23; targetSdk = 35; versionCode = 2; versionName = "0.2.0" }
+ defaultConfig { applicationId = "com.leaf.leaftv"; minSdk = 23; targetSdk = 35; versionCode = 3; versionName = "0.3.0" }
  // Signature stable locale si la clé debug Leaf est fournie (installation par-dessus sans désinstaller).
  val leafKeystore = System.getenv("LEAF_DEBUG_KEYSTORE")?.let { file(it) }?.takeIf { it.exists() }
  signingConfigs {

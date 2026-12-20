@@ -38,12 +38,13 @@ private fun channelToJson(c: Channel) = JSONObject().apply {
     put("id", c.id); put("name", c.name); put("category", c.category); put("description", c.description)
     put("siteUrl", c.siteUrl); put("streamUrl", c.streamUrl); put("favorite", c.favorite)
     put("lastWatched", c.lastWatched); put("note", c.note); put("starter", c.starter)
+    put("toWatch", c.toWatch); put("watchCount", c.watchCount)
 }
 private fun channelFromJson(o: JSONObject) = Channel(
     o.optString("id", "ch-${System.nanoTime()}"), o.optString("name", "Sans nom"),
     o.optString("category", "Personnel"), o.optString("description"), o.optString("siteUrl"),
     o.optString("streamUrl"), o.optBoolean("favorite"), o.optLong("lastWatched"),
-    o.optString("note"), o.optBoolean("starter")
+    o.optString("note"), o.optBoolean("starter"), o.optBoolean("toWatch"), o.optInt("watchCount")
 )
 private fun programmeToJson(p: Programme) = JSONObject().apply {
     put("id", p.id); put("title", p.title); put("channel", p.channel); put("day", p.day)
@@ -91,11 +92,18 @@ private fun TvScreen(sharedText: String) {
     var query by remember { mutableStateOf("") }
     var category by remember { mutableStateOf("Toutes") }
     var playing by remember { mutableStateOf<Channel?>(null) }
-    var status by remember { mutableStateOf("30 chaînes de départ avec leurs sites officiels. Ajoute tes flux autorisés, ton guide et tes favoris.") }
+    var status by remember { mutableStateOf("48 chaînes de départ avec leurs sites officiels. Ajoute tes flux autorisés, ton guide et tes favoris.") }
     var dark by remember { mutableStateOf(prefs.getBoolean("dark", false)) }
     var colorName by remember { mutableStateOf(prefs.getString("color", "Orange TV") ?: "Orange TV") }
     var showSettings by remember { mutableStateOf(false) }
     var confirmClearHistory by remember { mutableStateOf(false) }
+    var calm by remember { mutableStateOf(prefs.getBoolean("calm", false)) }
+    var sort by remember { mutableStateOf(prefs.getString("sort", "Favoris d'abord") ?: "Favoris d'abord") }
+    var limit by remember { mutableIntStateOf(60) }
+    var editingNoteId by remember { mutableStateOf<String?>(null) }
+    var noteDraft by remember { mutableStateOf("") }
+    var guideFilter by remember { mutableStateOf("Tout le guide") }
+    val todayName = remember { frenchDayName(java.util.Calendar.getInstance().get(java.util.Calendar.DAY_OF_WEEK)) }
     // Formulaires
     var newName by remember { mutableStateOf("") }
     var newUrl by remember { mutableStateOf(if (sharedText.startsWith("http")) sharedText else "") }
@@ -116,21 +124,37 @@ private fun TvScreen(sharedText: String) {
         prefs.edit().putString("programmes", arr.toString()).apply()
     }
     fun touch(ch: Channel) = saveChannels(channels.map {
-        if (it.id == ch.id) it.copy(lastWatched = System.currentTimeMillis()) else it
+        if (it.id == ch.id) it.copy(lastWatched = System.currentTimeMillis(), watchCount = it.watchCount + 1) else it
     })
 
     val exportPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) try {
-            val root = JSONObject().put("app", "LeafTV").put("version", 2)
+            val root = JSONObject().put("app", "LeafTV").put("version", 3)
                 .put("channels", JSONArray().also { a -> channels.forEach { a.put(channelToJson(it)) } })
                 .put("programmes", JSONArray().also { a -> programmes.forEach { a.put(programmeToJson(it)) } })
             context.contentResolver.openOutputStream(uri)?.use { it.write(root.toString(2).toByteArray()) }
             status = "Export JSON terminé : ${channels.size} chaînes, ${programmes.size} programmes."
         } catch (e: Exception) { status = "Export impossible : ${e.message}" }
     }
+    val m3uExportPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/x-mpegurl")) { uri ->
+        if (uri != null) {
+            val snapshot = channels
+            Thread {
+                val ok = try { context.contentResolver.openOutputStream(uri)?.use { it.write(exportM3u(snapshot).toByteArray()) }; true }
+                    catch (_: Exception) { false }
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    status = if (ok) "Playlist M3U exportée : ${snapshot.count { it.streamUrl.isNotBlank() }} flux personnels." else "Export M3U impossible."
+                }
+            }.start()
+        }
+    }
     val importPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) try {
+        if (uri != null) {
+            status = "Lecture du fichier en arrière-plan…"
+            Thread {
+            try {
             val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: ""
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
             when {
                 text.trimStart().startsWith("#EXTM3U") || text.contains("#EXTINF") -> {
                     val imported = parseM3u(text)
@@ -147,10 +171,17 @@ private fun TvScreen(sharedText: String) {
                     status = "Import JSON terminé, sans écraser tes données."
                 }
             }
-        } catch (_: Exception) { status = "Fichier illisible : JSON LeafTV ou playlist M3U attendu." }
+            }
+            } catch (_: Exception) {
+                android.os.Handler(android.os.Looper.getMainLooper()).post { status = "Fichier illisible : JSON LeafTV ou playlist M3U attendu." }
+            }
+            }.start()
+        }
     }
 
-    val visible = filterChannels(channels, query, category)
+    val visibleAll = remember(channels, query, category, sort) { sortChannels(filterChannels(channels, query, category), sort) }
+    LaunchedEffect(query, category, calm) { limit = if (calm) 24 else 60 }
+    val visible = visibleAll.take(limit)
     val primary = LeafPalette.firstOrNull { it.first == colorName }?.second ?: Color(0xFFE76F51)
 
     LeafTheme(primary, dark) {
@@ -162,12 +193,13 @@ private fun TvScreen(sharedText: String) {
             ) {
                 item {
                     Text("📺 Chaînes, guide et replay autorisé", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    Text("${channels.size} chaînes • ${channels.count { it.favorite }} favoris • ${programmes.size} programmes suivis. " +
+                    Text("${channels.size} chaînes • ${channels.count { it.favorite }} favoris • ${channels.count { it.toWatch }} à voir • ${programmes.size} programmes. " +
                         "Les sites officiels s'ouvrent chez le diffuseur ; seuls les flux que tu ajoutes se lisent ici.")
                 }
                 item { CrashJournalSection(context) }
                 item { SearchField(query, { query = it }, "Rechercher une chaîne, une catégorie, un mot…") }
                 item { ChipRow(TvCategories, category) { category = it } }
+                item { ChipRow(listOf("Favoris d'abord", "Nom", "Plus regardées", "Récemment regardées"), sort) { sort = it; prefs.edit().putString("sort", it).apply() } }
                 item {
                     ActionRow(listOf(
                         "🎲 Chaîne au hasard" to {
@@ -179,6 +211,7 @@ private fun TvScreen(sharedText: String) {
                         },
                         "Importer M3U / JSON" to { importPicker.launch(arrayOf("*/*")) },
                         "Exporter JSON" to { exportPicker.launch("LeafTV.json") },
+                        "Exporter mes flux (M3U)" to { m3uExportPicker.launch("LeafTV-flux.m3u") },
                         "Réglages" to { showSettings = !showSettings }
                     ))
                 }
@@ -193,8 +226,9 @@ private fun TvScreen(sharedText: String) {
                             ChipRow(LeafPalette.map { it.first }, colorName) {
                                 colorName = it; prefs.edit().putString("color", it).apply()
                             }
+                            CalmChip(calm) { calm = it; prefs.edit().putBoolean("calm", it).apply() }
                             OutlinedButton(onClick = { confirmClearHistory = true }) { Text("Effacer l'historique de visionnage") }
-                            Text("Version 0.2.0 — données locales uniquement, aucun compte, aucun suivi.", style = MaterialTheme.typography.bodySmall)
+                            Text("Version 0.3.0 — données locales uniquement, aucun compte, aucun suivi.", style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
@@ -203,8 +237,10 @@ private fun TvScreen(sharedText: String) {
                         ElevatedCard(Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 SectionTitle("Lecture : ${ch.name}")
+                                var videoRef by remember(ch.id) { mutableStateOf<VideoView?>(null) }
+                                DisposableEffect(ch.id) { onDispose { try { videoRef?.stopPlayback() } catch (_: Exception) { } } }
                                 AndroidView(factory = { ctx ->
-                                    VideoView(ctx).apply {
+                                    VideoView(ctx).apply { videoRef = this
                                         setMediaController(MediaController(ctx).also { it.setAnchorView(this) })
                                         setVideoURI(Uri.parse(ch.streamUrl))
                                         setOnPreparedListener { it.start() }
@@ -219,7 +255,7 @@ private fun TvScreen(sharedText: String) {
                         }
                     }
                 }
-                item { SectionTitle("Chaînes (${visible.size})") }
+                item { SectionTitle("Chaînes (${visible.size} / ${visibleAll.size})") }
                 if (visible.isEmpty()) item { Text("Aucune chaîne dans cette vue. Change de catégorie ou efface la recherche.") }
                 items(visible, key = { it.id }) { ch ->
                     ElevatedCard(Modifier.fillMaxWidth()) {
@@ -230,7 +266,7 @@ private fun TvScreen(sharedText: String) {
                                     saveChannels(channels.map { if (it.id == ch.id) it.copy(favorite = !it.favorite) else it })
                                 }) { Text(if (ch.favorite) "★ Favori" else "☆ Favori") }
                             }
-                            Text("${ch.category} • ${ch.description}", style = MaterialTheme.typography.bodySmall)
+                            Text("${ch.category} • ${ch.description}" + if (ch.watchCount > 0) " • regardée ${ch.watchCount}×" else "", style = MaterialTheme.typography.bodySmall)
                             if (ch.note.isNotBlank()) Text("Note : ${ch.note}", style = MaterialTheme.typography.bodySmall)
                             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 if (ch.streamUrl.isNotBlank()) Button(onClick = { playing = ch; touch(ch) }) { Text("▶ Regarder") }
@@ -238,14 +274,26 @@ private fun TvScreen(sharedText: String) {
                                     touch(ch)
                                     if (!openExternal(context, ch.siteUrl)) status = "Impossible d'ouvrir le site officiel."
                                 }) { Text("Site / replay officiel") }
+                                TextButton(onClick = {
+                                    saveChannels(channels.map { if (it.id == ch.id) it.copy(toWatch = !it.toWatch) else it })
+                                }) { Text(if (ch.toWatch) "✓ À voir" else "À voir") }
+                                TextButton(onClick = { editingNoteId = if (editingNoteId == ch.id) null else ch.id; noteDraft = ch.note }) { Text("Note") }
                                 TextButton(onClick = { shareText(context, ch.name, "${ch.name} — ${ch.siteUrl.ifBlank { ch.streamUrl }}") }) { Text("Partager") }
                                 if (!ch.starter) TextButton(onClick = {
                                     saveChannels(channels.filterNot { it.id == ch.id }); status = "${ch.name} retirée."
                                 }) { Text("Retirer") }
                             }
+                            if (editingNoteId == ch.id) {
+                                OutlinedTextField(noteDraft, { noteDraft = it }, Modifier.fillMaxWidth(), label = { Text("Ta note sur ${ch.name}") })
+                                Button(onClick = {
+                                    saveChannels(channels.map { if (it.id == ch.id) it.copy(note = noteDraft.trim()) else it })
+                                    editingNoteId = null; status = "Note enregistrée pour ${ch.name}."
+                                }) { Text("Enregistrer la note") }
+                            }
                         }
                     }
                 }
+                item { MoreButton(visible.size, visibleAll.size, calm) { limit += if (calm) 24 else 60 } }
                 item {
                     ElevatedCard(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -256,6 +304,9 @@ private fun TvScreen(sharedText: String) {
                             Button(onClick = {
                                 val name = newName.trim(); val url = newUrl.trim()
                                 if (name.isEmpty()) { status = "Donne un nom à la chaîne."; return@Button }
+                                if (url.isNotBlank() && channels.any { it.streamUrl == url || it.siteUrl == url }) {
+                                    status = "Ce lien est déjà dans ta bibliothèque."; return@Button
+                                }
                                 val isStream = url.contains(".m3u8") || url.contains(".mp4") || url.contains(".ts")
                                 saveChannels(mergeChannels(channels, listOf(Channel(
                                     "user-${System.currentTimeMillis()}", name, newCategory,
@@ -266,7 +317,8 @@ private fun TvScreen(sharedText: String) {
                         }
                     }
                 }
-                item { SectionTitle("Mon guide des programmes (${programmes.size})") }
+                item { SectionTitle("Mon guide des programmes (${programmes.size}) — aujourd'hui : $todayName") }
+                item { ChipRow(listOf("Tout le guide", "Aujourd'hui", "Pas encore vus"), guideFilter) { guideFilter = it } }
                 item {
                     ElevatedCard(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -286,7 +338,11 @@ private fun TvScreen(sharedText: String) {
                         }
                     }
                 }
-                items(sortProgrammes(programmes), key = { it.id }) { prog ->
+                items(when (guideFilter) {
+                    "Aujourd'hui" -> programmesForDay(programmes, todayName)
+                    "Pas encore vus" -> sortProgrammes(programmes.filter { !it.done })
+                    else -> sortProgrammes(programmes)
+                }, key = { it.id }) { prog ->
                     ElevatedCard(Modifier.fillMaxWidth()) {
                         Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
                             Column(Modifier.weight(1f)) {

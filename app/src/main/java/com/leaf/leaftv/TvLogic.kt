@@ -3,7 +3,8 @@ package com.leaf.leaftv
 data class Channel(
     val id: String, val name: String, val category: String, val description: String,
     val siteUrl: String = "", val streamUrl: String = "", val favorite: Boolean = false,
-    val lastWatched: Long = 0L, val note: String = "", val starter: Boolean = false
+    val lastWatched: Long = 0L, val note: String = "", val starter: Boolean = false,
+    val toWatch: Boolean = false, val watchCount: Int = 0
 )
 
 data class Programme(
@@ -42,12 +43,30 @@ val StarterChannels = listOf(
     Channel("franceo", "France Ô / Outre-mer", "Régions", "Programmes d'outre-mer du service public.", "https://www.france.tv", starter = true),
     Channel("tv5monde", "TV5Monde", "International", "Francophonie mondiale, info et culture.", "https://www.tv5monde.com", starter = true),
     Channel("euronews", "Euronews", "International", "Info européenne en plusieurs langues.", "https://fr.euronews.com", starter = true),
-    Channel("dw", "DW (Deutsche Welle)", "International", "Chaîne internationale allemande, programmes en français.", "https://www.dw.com/fr", starter = true)
+    Channel("dw", "DW (Deutsche Welle)", "International", "Chaîne internationale allemande, programmes en français.", "https://www.dw.com/fr", starter = true),
+    Channel("publicsenat", "Public Sénat", "Politique", "Débats et vie du Sénat.", "https://www.publicsenat.fr", starter = true),
+    Channel("france24", "France 24", "International", "Info internationale en français.", "https://www.france24.com/fr", starter = true),
+    Channel("bfmbusiness", "BFM Business", "Info", "Économie, entreprises, marchés.", "https://www.bfmtv.com/economie", starter = true),
+    Channel("rmcsport", "RMC Sport", "Sport", "Sport en direct et magazines (offres officielles).", "https://rmcsport.bfmtv.com", starter = true),
+    Channel("eurosport", "Eurosport", "Sport", "Sport européen, cyclisme, tennis, JO.", "https://www.eurosport.fr", starter = true),
+    Channel("bein", "beIN Sports", "Sport", "Football et sport international (abonnement).", "https://www.beinsports.com/france", starter = true),
+    Channel("ocs", "OCS / Ciné+", "Cinéma & Séries", "Cinéma et séries (abonnement).", "https://www.ocs.fr", starter = true),
+    Channel("paramount", "Paramount Network", "Cinéma & Séries", "Séries et films américains.", "https://www.paramountnetwork.fr", starter = true),
+    Channel("disneychannel", "Disney Channel", "Jeunesse", "Séries et dessins animés Disney.", "https://www.disney.fr/disney-channel", starter = true),
+    Channel("boomerang", "Boomerang", "Jeunesse", "Dessins animés classiques et famille.", "https://www.boomerangtv.fr", starter = true),
+    Channel("cartoon", "Cartoon Network", "Jeunesse", "Animation jeunesse.", "https://www.cartoonnetwork.fr", starter = true),
+    Channel("natgeo", "National Geographic", "Nature & Science", "Nature, exploration, science.", "https://www.nationalgeographic.fr", starter = true),
+    Channel("ushuaia", "Ushuaïa TV", "Nature & Science", "Planète, nature et voyages.", "https://www.ushuaiatv.fr", starter = true),
+    Channel("sciencevie", "Science & Vie TV", "Nature & Science", "Sciences et découvertes.", "https://www.science-et-vie.com", starter = true),
+    Channel("histoiretv", "Histoire TV", "Culture", "Histoire et patrimoine en documentaires.", "https://www.histoire.fr", starter = true),
+    Channel("animaux", "Animaux", "Nature & Science", "Le monde animal en documentaires.", "https://www.animauxtv.fr", starter = true),
+    Channel("mezzo", "Mezzo", "Musique", "Musique classique, opéra, jazz, danse.", "https://www.mezzo.tv/fr", starter = true),
+    Channel("kto", "KTO", "Culture", "Chaîne catholique : culture et société.", "https://www.ktotv.com", starter = true)
 )
 
-val TvCategories = listOf("Toutes", "Favoris", "Récents", "Mes flux", "Généraliste", "Info", "Cinéma & Séries",
+val TvCategories = listOf("Toutes", "Favoris", "Récents", "À voir", "Mes flux", "Généraliste", "Info", "Cinéma & Séries",
     "Documentaire", "Culture", "Divertissement", "Jeunesse", "Famille", "Musique", "Sport", "Régions",
-    "Politique", "International", "Personnel")
+    "Politique", "International", "Nature & Science", "Personnel")
 
 /** Analyse une playlist M3U fournie par l'utilisateur (flux qu'il a le droit de regarder). */
 fun parseM3u(text: String): List<Channel> {
@@ -82,6 +101,7 @@ fun filterChannels(channels: List<Channel>, query: String, category: String): Li
             "Toutes" -> true
             "Favoris" -> ch.favorite
             "Récents" -> ch.lastWatched > 0
+            "À voir" -> ch.toWatch
             "Mes flux" -> ch.streamUrl.isNotBlank()
             else -> ch.category == category
         }
@@ -101,4 +121,27 @@ fun sortProgrammes(programmes: List<Programme>): List<Programme> {
     val days = listOf("Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche", "Tous les jours")
     return programmes.sortedWith(compareBy<Programme> { days.indexOf(it.day).let { i -> if (i < 0) 99 else i } }
         .thenBy { it.time }.thenBy { normalizeText(it.title) })
+}
+
+fun sortChannels(channels: List<Channel>, sort: String): List<Channel> = when (sort) {
+    "Nom" -> channels.sortedBy { normalizeText(it.name) }
+    "Plus regardées" -> channels.sortedByDescending { it.watchCount }
+    "Récemment regardées" -> channels.sortedByDescending { it.lastWatched }
+    else -> channels.sortedWith(compareByDescending<Channel> { it.favorite }.thenBy { normalizeText(it.name) })
+}
+
+/** Export M3U de tes seuls flux autorisés (jamais les sites officiels des diffuseurs). */
+fun exportM3u(channels: List<Channel>): String = buildString {
+    appendLine("#EXTM3U")
+    channels.filter { it.streamUrl.isNotBlank() }.forEach { ch ->
+        appendLine("#EXTINF:-1 group-title=\"${ch.category}\",${ch.name}")
+        appendLine(ch.streamUrl)
+    }
+}
+
+fun programmesForDay(programmes: List<Programme>, day: String): List<Programme> =
+    sortProgrammes(programmes.filter { it.day == day || it.day == "Tous les jours" })
+
+fun frenchDayName(calendarDay: Int): String = when (calendarDay) {
+    2 -> "Lundi"; 3 -> "Mardi"; 4 -> "Mercredi"; 5 -> "Jeudi"; 6 -> "Vendredi"; 7 -> "Samedi"; else -> "Dimanche"
 }
